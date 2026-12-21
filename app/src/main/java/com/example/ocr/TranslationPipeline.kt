@@ -2,6 +2,7 @@ package com.example.ocr
 
 import android.graphics.Bitmap
 import com.example.data.DisplayMode
+import com.example.data.NormalizedBox
 import com.example.data.ProviderConfig
 import com.example.data.SourceScript
 import com.example.data.TranslationOrigin
@@ -79,11 +80,32 @@ class TranslationPipeline(
     script: SourceScript,
     useVision: Boolean,
     bitmap: Bitmap,
+    // Koordinat box dari model/OCR dihitung terhadap gambar yang
+    // DIPOTONG (cropSystemChrome: 4% atas, 6% bawah), sedangkan overlay
+    // In-Place menempelkannya ke layar PENUH. Tanpa pemetaan ulang,
+    // semua pil In-Place meleset ~4% ke atas dan terkompresi vertikal
+    // ~10% — persis bug yang dilaporkan 21 Des 16:28. Petakan kembali:
+    // top' = 0.04 + top * 0.90, bottom' = 0.04 + bottom * 0.90.
+    cropTopFraction: Float = 0f,
+    heightScale: Float = 1f,
   ): TranslationResult {
-    val sourceCombined = output.blocks.joinToString("\n\n") { it.originalText }.trim()
-    val translatedCombined = output.blocks.joinToString("\n\n") { it.translatedText }.trim()
+    val remappedBlocks =
+      output.blocks.map { block ->
+        val b = block.box
+        block.copy(
+          box =
+            NormalizedBox(
+              left = b.left,
+              top = (cropTopFraction + b.top * heightScale).coerceIn(0f, 1f),
+              right = b.right,
+              bottom = (cropTopFraction + b.bottom * heightScale).coerceIn(0f, 1f),
+            )
+        )
+      }
+    val sourceCombined = remappedBlocks.joinToString("\n\n") { it.originalText }.trim()
+    val translatedCombined = remappedBlocks.joinToString("\n\n") { it.translatedText }.trim()
     return TranslationResult(
-      blocks = output.blocks,
+      blocks = remappedBlocks,
       summary = output.summary.ifBlank { translatedCombined },
       sourceTextCombined = sourceCombined,
       translatedTextCombined = translatedCombined,
@@ -112,6 +134,13 @@ class TranslationPipeline(
     // piksel yang dikirim DAN membuat hash cache stabil (jam yang berubah
     // tiap menit tidak lagi menggagalkan cache).
     val workingBitmap = BitmapUtils.cropSystemChrome(bitmap)
+    // Fraksi crop untuk pemetaan ulang koordinat box ke layar penuh
+    // (lihat buildTranslationResult). 0.04 atas / 0.06 bawah hanya
+    // bila gambar memang dipotong (tinggi >= 800px).
+    val isCropped = workingBitmap !== bitmap
+    val cropTopFraction = if (isCropped) 0.04f else 0f
+    val heightScale =
+      if (isCropped) workingBitmap.height.toFloat() / bitmap.height.toFloat() else 1f
     try {
       if (useVision) {
         onProgress(PipelineProgress.Translating(usedVision = true))
@@ -135,7 +164,16 @@ class TranslationPipeline(
             imageMime = imageMime,
           )
         val output = outputResult.getOrElse { return Result.failure(it) }
-        val result = buildTranslationResult(output, config, script, true, workingBitmap)
+        val result =
+          buildTranslationResult(
+            output,
+            config,
+            script,
+            true,
+            bitmap,
+            cropTopFraction,
+            heightScale,
+          )
         return Result.success(cacheAndSaveInBackground(result, key, origin))
       } else {
         onProgress(PipelineProgress.ReadingOcr)
@@ -166,7 +204,16 @@ class TranslationPipeline(
         onProgress(PipelineProgress.Translating(usedVision = false))
         val outputResult = aiClient.translateBlocks(config, blocks, glossary, script)
         val output = outputResult.getOrElse { return Result.failure(it) }
-        val result = buildTranslationResult(output, config, script, false, workingBitmap)
+        val result =
+          buildTranslationResult(
+            output,
+            config,
+            script,
+            false,
+            bitmap,
+            cropTopFraction,
+            heightScale,
+          )
         return Result.success(cacheAndSaveInBackground(result, key, origin))
       }
     } finally {

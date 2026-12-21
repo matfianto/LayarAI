@@ -31,7 +31,12 @@ class OpenAiCompatibleClient {
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
   // Batas output terjemahan: cukup untuk layar padat, mencegah model
   // thinking "merambat" dan ekor latensi panjang (saran No. 3).
+  // Vision butuh lebih besar (4096): JSON layar padat + banyak blok
+  // bisa terpotong di 2048, lalu parser gagal total dan aplikasi
+  // menampilkan JSON mentah sebagai fallback (bug 21 Des 16:28,
+  // model lite di postingan Arab yang sama).
   private val maxTranslationTokens = 2048
+  private val maxVisionTokens = 4096
   private val httpClient =
     OkHttpClient.Builder()
       .connectTimeout(20, TimeUnit.SECONDS)
@@ -254,7 +259,7 @@ class OpenAiCompatibleClient {
         val payload =
           JSONObject().apply {
             put("model", model)
-            put("max_tokens", maxTranslationTokens)
+            put("max_tokens", maxVisionTokens)
             put("temperature", config.temperature.toDouble())
             put(
               "messages",
@@ -505,6 +510,15 @@ class OpenAiCompatibleClient {
       }
     }
 
+    // Parser toleran (bug 21 Des 16:28): model lite kadang mengembalikan
+    // JSON yang tidak lolos JSONObject strict — mis. terpotong, ada koma
+    // berlebih, atau tanda kutip tak ter-escape di dalam teks. Sebelumnya
+    // satu kegagalan itu membuat SELURUH hasil jadi JSON mentah dalam
+    // satu pil generik di tengah layar. Sekarang coba selamatkan
+    // blok-bloknya dengan regex; hanya kalau itu pun kosong, pakai
+    // fallback JSON mentah.
+    parseVisionResponseLenient(raw, script, modelUsed)?.let { return it }
+
     val cleaned = raw.trim()
     val fallbackBlock =
       TranslatedBlock(
@@ -516,6 +530,70 @@ class OpenAiCompatibleClient {
         darkBackgroundHint = true,
       )
     return AiBlockTranslationOutput(listOf(fallbackBlock), cleaned, modelUsed)
+  }
+
+  private fun unescapeJsonString(s: String): String =
+    s.replace("\\\"", "\"")
+      .replace("\\n", "\n")
+      .replace("\\t", "\t")
+      .replace("\\/", "/")
+      .replace("\\\\", "\\")
+
+  private fun parseVisionResponseLenient(
+    raw: String,
+    script: SourceScript,
+    modelUsed: String,
+  ): AiBlockTranslationOutput? {
+    val summary =
+      Regex(
+          "\"summary\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"",
+          RegexOption.DOT_MATCHES_ALL,
+        )
+        .find(raw)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.let { unescapeJsonString(it) }
+        ?.trim()
+        .orEmpty()
+    val blockRegex =
+      Regex(
+        "\"original\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*,\\s*\"translated\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"(?:\\s*,\\s*\"box\"\\s*:\\s*\\[([^\\]]*)\\])?",
+        RegexOption.DOT_MATCHES_ALL,
+      )
+    val blocks =
+      blockRegex
+        .findAll(raw)
+        .mapIndexed { index, match ->
+          val original = unescapeJsonString(match.groupValues[1]).trim()
+          val translated = unescapeJsonString(match.groupValues[2]).trim()
+          if (original.isEmpty() && translated.isEmpty()) return@mapIndexed null
+          val boxNumbers =
+            match.groupValues
+              .getOrNull(3)
+              ?.split(",")
+              ?.mapNotNull { it.trim().toDoubleOrNull() }
+              .orEmpty()
+          val box =
+            if (boxNumbers.size == 4) {
+              val arr = JSONArray().apply { boxNumbers.forEach { put(it) } }
+              parseNormalizedBox(arr, index, 10)
+            } else {
+              parseNormalizedBox(null, index, 10)
+            }
+          TranslatedBlock(
+            id = index,
+            originalText = original,
+            translatedText = translated.ifEmpty { original },
+            box = box,
+            isRtl = script.isRtl || containsArabic(original),
+            darkBackgroundHint = true,
+          )
+        }
+        .filterNotNull()
+    if (blocks.isEmpty()) return null
+    val finalSummary =
+      summary.ifBlank { blocks.joinToString("\n") { it.translatedText }.take(280) }
+    return AiBlockTranslationOutput(blocks, finalSummary, modelUsed)
   }
 
   private fun parseNormalizedBox(arr: JSONArray?, index: Int, total: Int): NormalizedBox {
@@ -542,11 +620,18 @@ class OpenAiCompatibleClient {
   }
 
   private fun extractJsonObject(raw: String): String? {
-    val trimmed = raw.trim()
-    val start = trimmed.indexOf('{')
-    val end = trimmed.lastIndexOf('}')
+    // Buang pagar markdown ```json ... ``` kalau model membungkus JSON.
+    val withoutFences =
+      raw
+        .trim()
+        .removePrefix("```json")
+        .removePrefix("```")
+        .removeSuffix("```")
+        .trim()
+    val start = withoutFences.indexOf('{')
+    val end = withoutFences.lastIndexOf('}')
     if (start == -1 || end == -1 || end <= start) return null
-    return trimmed.substring(start, end + 1)
+    return withoutFences.substring(start, end + 1)
   }
 
   private fun containsArabic(text: String): Boolean =
