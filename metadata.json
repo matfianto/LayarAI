@@ -1,0 +1,6 @@
+{
+  "name": "LayarAI",
+  "description": "Penerjemah layar Android dengan OCR multi-aksara dan AI BYOK OpenAI-compatible.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

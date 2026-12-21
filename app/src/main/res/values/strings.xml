@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">LayarAI</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="nav_glossary">Glosarium</string>
+    <string name="nav_settings">Pengaturan</string>
+    <string name="overlay_channel_name">Layanan Terjemahan Layar</string>
+    <string name="overlay_channel_desc">Menampilkan notifikasi aktif saat tombol terjemahan melayang LayarAI berjalan.</string>
+    <string name="overlay_notif_title">LayarAI Aktif</string>
+    <string name="overlay_notif_text">Ketuk tombol melayang untuk menerjemahkan teks di layar.</string>
+    <string name="overlay_notif_stop">Hentikan</string>
+    <string name="action_pick_image">Pilih Gambar</string>
+    <string name="action_start_overlay">Aktifkan Melayang</string>
+    <string name="action_stop_overlay">Hentikan Melayang</string>
+    <string name="action_copy">Salin</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_save">Simpan</string>
+    <string name="action_delete">Hapus</string>
+    <string name="action_test_connection">Uji Koneksi</string>
+    <string name="action_fetch_models">Muat Model</string>
+    <string name="cd_hero_banner">Ilustrasi pemindai dan kartu terjemahan LayarAI</string>
+    <string name="cd_empty_state">Ilustrasi belum ada data tersimpan</string>
+    <string name="cd_overlay_bubble">Tombol melayang LayarAI untuk menerjemahkan layar</string>
+    <string name="cd_toggle_password">Tampilkan atau sembunyikan kunci API</string>
+    <string name="cd_favorite">Tandai favorit</string>
+    <string name="cd_delete_item">Hapus item</string>
+    <string name="cd_edit_item">Edit item</string>
+    <string name="cd_copy_text">Salin teks</string>
+    <string name="cd_add_glossary">Tambah ke glosarium</string>
+    <string name="cd_switch_mode">Ganti mode tampilan terjemahan</string>
+</resources>
