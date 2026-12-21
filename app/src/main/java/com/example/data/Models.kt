@@ -39,6 +39,18 @@ enum class ProviderPreset(
   ),
 }
 
+/**
+ * Model Vision lite untuk eksperimen kecepatan (saran review No. 5).
+ * Belum teruji untuk OCR kaligrafi Arab — JANGAN jadikan default sebelum
+ * uji A/B vs gemini/gemini-3-flash-preview. Dipakai lewat chip "Coba Lite"
+ * di Pengaturan, bukan sebagai default.
+ */
+object VisionModelExperiments {
+  const val LITE_35 = "gemini/gemini-3.5-flash-lite"
+  const val LITE_31 = "gemini/gemini-3.1-flash-lite"
+  const val STANDARD = "gemini/gemini-3-flash-preview"
+}
+
 enum class SourceScript(
   val label: String,
   val shortLabel: String,
@@ -141,6 +153,7 @@ data class ProviderConfig(
       return lower.startsWith("http://localhost") ||
         lower.startsWith("http://127.0.0.1") ||
         lower.startsWith("http://10.") ||
+        lower.startsWith("http://100.") ||
         lower.startsWith("http://192.168.")
     }
 

@@ -1,14 +1,21 @@
 package com.example.ocr
 
 import android.graphics.Bitmap
+import com.example.data.DisplayMode
 import com.example.data.ProviderConfig
 import com.example.data.SourceScript
 import com.example.data.TranslationOrigin
 import com.example.data.TranslationResult
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.TranslatorRepository
+import com.example.network.AiBlockTranslationOutput
 import com.example.network.OpenAiCompatibleClient
 import com.example.network.OpenAiCompatibleException
+import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 sealed interface PipelineProgress {
   data object ReadingOcr : PipelineProgress
@@ -21,6 +28,75 @@ class TranslationPipeline(
   private val preferencesRepository: PreferencesRepository,
   private val repository: TranslatorRepository,
 ) {
+  // Cache hasil terjemahan (saran No. 1): ketuk ulang di layar yang sama
+  // persis -> ~0 detik, tanpa panggilan API lagi. LRU 5 entri, kunci =
+  // hash konten + model + aksara + bahasa + mode tampilan (mode ikut
+  // kunci karena Mode Kartu tidak butuh box, In-Place butuh).
+  private val resultCache =
+    object : LinkedHashMap<String, TranslationResult>(8, 0.75f, true) {
+      override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<String, TranslationResult>
+      ): Boolean = size > 5
+    }
+
+  // Scope untuk menyimpan histori di latar belakang (saran No. 7):
+  // hasil tampil tanpa menunggu insert Room.
+  private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  private fun sha256Hex(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
+    return digest.joinToString("") { "%02x".format(it) }
+  }
+
+  private fun cacheKey(
+    contentHash: String,
+    model: String,
+    config: ProviderConfig,
+    script: SourceScript,
+  ): String =
+    "$contentHash|$model|${script.name}|${config.targetLanguage}|${config.displayMode.name}"
+
+  private fun cachedResult(key: String): TranslationResult? =
+    synchronized(resultCache) { resultCache[key] }
+
+  private fun cacheAndSaveInBackground(
+    result: TranslationResult,
+    key: String,
+    origin: TranslationOrigin,
+  ): TranslationResult {
+    synchronized(resultCache) { resultCache[key] = result }
+    // Fire-and-forget: histori tetap tersimpan, tapi UI tidak menunggu.
+    // historyId sengaja null di hasil yang langsung dikembalikan.
+    ioScope.launch {
+      runCatching { repository.saveTranslation(result, origin) }
+    }
+    return result
+  }
+
+  private fun buildTranslationResult(
+    output: AiBlockTranslationOutput,
+    config: ProviderConfig,
+    script: SourceScript,
+    useVision: Boolean,
+    bitmap: Bitmap,
+  ): TranslationResult {
+    val sourceCombined = output.blocks.joinToString("\n\n") { it.originalText }.trim()
+    val translatedCombined = output.blocks.joinToString("\n\n") { it.translatedText }.trim()
+    return TranslationResult(
+      blocks = output.blocks,
+      summary = output.summary.ifBlank { translatedCombined },
+      sourceTextCombined = sourceCombined,
+      translatedTextCombined = translatedCombined,
+      sourceScript = script,
+      targetLanguage = config.targetLanguage,
+      modelUsed = output.modelUsed,
+      providerLabel = config.preset.label,
+      usedVisionOcr = useVision,
+      imageWidth = bitmap.width,
+      imageHeight = bitmap.height,
+    )
+  }
+
   suspend fun processBitmap(
     bitmap: Bitmap,
     origin: TranslationOrigin,
@@ -32,14 +108,38 @@ class TranslationPipeline(
     val useVision = script.usesVisionByDefault || config.useVisionForAll
     val glossary = runCatching { repository.getEnabledGlossary() }.getOrDefault(emptyList())
 
-    val outputResult =
+    // Potong status bar / navigation bar dulu (saran No. 9): menghemat
+    // piksel yang dikirim DAN membuat hash cache stabil (jam yang berubah
+    // tiap menit tidak lagi menggagalkan cache).
+    val workingBitmap = BitmapUtils.cropSystemChrome(bitmap)
+    try {
       if (useVision) {
         onProgress(PipelineProgress.Translating(usedVision = true))
-        val jpegBase64 = BitmapUtils.encodeJpegBase64(bitmap)
-        aiClient.translateWithVision(config, jpegBase64, glossary, script)
+        val (imageBase64, imageMime) = BitmapUtils.encodeOptimizedBase64(workingBitmap)
+        val key =
+          cacheKey(
+            sha256Hex(imageBase64),
+            config.effectiveVisionModel,
+            config,
+            script,
+          )
+        cachedResult(key)?.let { return Result.success(it) }
+
+        val outputResult =
+          aiClient.translateWithVision(
+            config,
+            imageBase64,
+            glossary,
+            script,
+            needsBoxes = config.displayMode == DisplayMode.IN_PLACE,
+            imageMime = imageMime,
+          )
+        val output = outputResult.getOrElse { return Result.failure(it) }
+        val result = buildTranslationResult(output, config, script, true, workingBitmap)
+        return Result.success(cacheAndSaveInBackground(result, key, origin))
       } else {
         onProgress(PipelineProgress.ReadingOcr)
-        val ocrResult = ocrEngine.recognizeOnDevice(bitmap, script)
+        val ocrResult = ocrEngine.recognizeOnDevice(workingBitmap, script)
         val blocks =
           ocrResult.getOrElse { err ->
             return Result.failure(
@@ -53,30 +153,26 @@ class TranslationPipeline(
             )
           )
         }
+        // Cache jalur teks: kunci dari teks OCR gabungan (bukan gambar).
+        val key =
+          cacheKey(
+            sha256Hex(blocks.joinToString("\n") { it.text }),
+            config.effectiveTextModel,
+            config,
+            script,
+          )
+        cachedResult(key)?.let { return Result.success(it) }
+
         onProgress(PipelineProgress.Translating(usedVision = false))
-        aiClient.translateBlocks(config, blocks, glossary, script)
+        val outputResult = aiClient.translateBlocks(config, blocks, glossary, script)
+        val output = outputResult.getOrElse { return Result.failure(it) }
+        val result = buildTranslationResult(output, config, script, false, workingBitmap)
+        return Result.success(cacheAndSaveInBackground(result, key, origin))
       }
-
-    val output = outputResult.getOrElse { return Result.failure(it) }
-    val sourceCombined = output.blocks.joinToString("\n\n") { it.originalText }.trim()
-    val translatedCombined = output.blocks.joinToString("\n\n") { it.translatedText }.trim()
-
-    val translationResult =
-      TranslationResult(
-        blocks = output.blocks,
-        summary = output.summary.ifBlank { translatedCombined },
-        sourceTextCombined = sourceCombined,
-        translatedTextCombined = translatedCombined,
-        sourceScript = script,
-        targetLanguage = config.targetLanguage,
-        modelUsed = output.modelUsed,
-        providerLabel = config.preset.label,
-        usedVisionOcr = useVision,
-        imageWidth = bitmap.width,
-        imageHeight = bitmap.height,
-      )
-
-    val savedId = runCatching { repository.saveTranslation(translationResult, origin) }.getOrNull()
-    return Result.success(translationResult.copy(historyId = savedId))
+    } finally {
+      if (workingBitmap !== bitmap) {
+        workingBitmap.recycle()
+      }
+    }
   }
 }

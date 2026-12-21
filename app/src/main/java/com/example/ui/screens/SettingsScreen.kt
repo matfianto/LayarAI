@@ -207,6 +207,41 @@ fun SettingsScreen(
               modifier = Modifier.fillMaxWidth().testTag("settings_vision_model_input"),
             )
 
+            // Eksperimen kecepatan (saran No. 5): model Vision lite lebih
+            // cepat, tapi BELUM teruji untuk OCR kaligrafi Arab. Ketuk salah
+            // satu, Simpan, lalu bandingkan akurasi vs kecepatan dengan
+            // gemini/gemini-3-flash-preview di 3-5 postingan yang sama.
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedButton(
+                onClick = {
+                  viewModel.updateDraft {
+                    it.copy(visionModel = com.example.data.VisionModelExperiments.LITE_35)
+                  }
+                },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("Coba Lite 3.5", maxLines = 1)
+              }
+              OutlinedButton(
+                onClick = {
+                  viewModel.updateDraft {
+                    it.copy(visionModel = com.example.data.VisionModelExperiments.LITE_31)
+                  }
+                },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("Coba Lite 3.1", maxLines = 1)
+              }
+            }
+            Text(
+              text = "Model lite: lebih cepat, akurasi OCR belum teruji. Kalau huruf kecil salah baca, kembali ke gemini-3-flash-preview.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),

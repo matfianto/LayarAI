@@ -168,7 +168,7 @@ class ScreenCaptureService : Service() {
     serviceScope.launch {
       try {
         overlayController?.setAllOverlaysHiddenForCapture(true)
-        delay(160)
+        delay(100)
         val bitmap = withContext(Dispatchers.IO) { acquireLatestBitmap(reader) }
         overlayController?.setAllOverlaysHiddenForCapture(false)
 

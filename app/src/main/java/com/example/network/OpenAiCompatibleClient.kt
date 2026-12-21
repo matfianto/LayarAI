@@ -10,6 +10,7 @@ import com.example.data.local.GlossaryTermEntity
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -28,10 +29,13 @@ class OpenAiCompatibleException(message: String, val code: Int? = null) : IOExce
 
 class OpenAiCompatibleClient {
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+  // Batas output terjemahan: cukup untuk layar padat, mencegah model
+  // thinking "merambat" dan ekor latensi panjang (saran No. 3).
+  private val maxTranslationTokens = 2048
   private val httpClient =
     OkHttpClient.Builder()
       .connectTimeout(20, TimeUnit.SECONDS)
-      .readTimeout(60, TimeUnit.SECONDS)
+      .readTimeout(120, TimeUnit.SECONDS)
       .writeTimeout(30, TimeUnit.SECONDS)
       .build()
 
@@ -152,6 +156,7 @@ class OpenAiCompatibleClient {
         val payload =
           JSONObject().apply {
             put("model", model)
+            put("max_tokens", maxTranslationTokens)
             put("temperature", config.temperature.toDouble())
             put(
               "messages",
@@ -182,6 +187,8 @@ class OpenAiCompatibleClient {
     jpegBase64: String,
     glossary: List<GlossaryTermEntity>,
     script: SourceScript,
+    needsBoxes: Boolean = true,
+    imageMime: String = "image/jpeg",
   ): Result<AiBlockTranslationOutput> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -193,14 +200,33 @@ class OpenAiCompatibleClient {
         }
 
         val systemPrompt = buildSystemPrompt(config, script, glossary, isVision = true)
+        // Mode Kartu tidak pernah memakai box, jadi jangan minta model
+        // menghitung koordinat: hemat ~15-25% token output dan lewati
+        // penalaran spasial (saran No. 2). Mode In-Place tetap minta box.
+        val blockFormat =
+          if (needsBoxes) {
+            """{"original":"teks asli","translated":"terjemahan","box":[top,left,bottom,right]}"""
+          } else {
+            """{"original":"teks asli","translated":"terjemahan"}"""
+          }
         val instruction =
           buildString {
             append("Baca seluruh teks penting di gambar ini (fokus aksara: ${script.label}), ")
             append("lalu terjemahkan ke ${config.targetLanguage}.\n")
             append(
               "Kembalikan HANYA objek JSON valid tanpa markdown dengan format persis:\n" +
-                """{"summary":"ringkasan keseluruhan terjemahan","blocks":[{"original":"teks asli","translated":"terjemahan","box":[top,left,bottom,right]}]}""" +
-                "\nNilai box adalah koordinat ternormalisasi 0 sampai 1000. Jika teks berupa aksara Arab, pastikan dibaca dari kanan ke kiri (RTL)."
+                """{"summary":"ringkasan keseluruhan terjemahan","blocks":[$blockFormat]}""" +
+                "\n"
+            )
+            if (needsBoxes) {
+              append(
+                "Nilai box adalah koordinat ternormalisasi 0 sampai 1000. "
+              )
+            } else {
+              append("Jangan sertakan koordinat box. ")
+            }
+            append(
+              "Jika teks berupa aksara Arab, pastikan dibaca dari kanan ke kiri (RTL)."
             )
           }
 
@@ -218,7 +244,7 @@ class OpenAiCompatibleClient {
                 put(
                   "image_url",
                   JSONObject().apply {
-                    put("url", "data:image/jpeg;base64,$jpegBase64")
+                    put("url", "data:$imageMime;base64,$jpegBase64")
                   },
                 )
               }
@@ -228,6 +254,7 @@ class OpenAiCompatibleClient {
         val payload =
           JSONObject().apply {
             put("model", model)
+            put("max_tokens", maxTranslationTokens)
             put("temperature", config.temperature.toDouble())
             put(
               "messages",
@@ -253,7 +280,30 @@ class OpenAiCompatibleClient {
       }
     }
 
-  private fun executeChatCompletion(
+  // Retry sekali untuk error transient (429 / 5xx / 400 sesaat dari
+  // provider — pernah terlihat 2x HTTP 400 body kosong yang hilang saat
+  // di-retry). Tanpa retry, satu gagal transient memaksa pengguna mengetuk
+  // ulang dan membayar satu terjemahan penuh lagi (saran No. 4).
+  private suspend fun executeChatCompletion(
+    config: ProviderConfig,
+    baseUrl: String,
+    payload: JSONObject,
+  ): String {
+    val retryableCodes = setOf(400, 429, 500, 502, 503, 504)
+    var lastError: OpenAiCompatibleException? = null
+    for (attempt in 0..1) {
+      try {
+        return executeChatCompletionOnce(config, baseUrl, payload)
+      } catch (e: OpenAiCompatibleException) {
+        lastError = e
+        if (e.code !in retryableCodes || attempt == 1) throw e
+        delay(1000)
+      }
+    }
+    throw lastError ?: OpenAiCompatibleException("Permintaan AI gagal.")
+  }
+
+  private fun executeChatCompletionOnce(
     config: ProviderConfig,
     baseUrl: String,
     payload: JSONObject,

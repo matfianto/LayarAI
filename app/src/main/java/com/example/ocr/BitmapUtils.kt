@@ -63,6 +63,47 @@ object BitmapUtils {
   }
 
   /**
+   * Potong chrome sistem (status bar di atas, navigation bar di bawah) sebelum
+   * gambar dikirim. Selain menghemat ~10% piksel, ini membuat hash cache
+   * stabil: jam di status bar yang berubah tiap menit tidak lagi
+   * menggagalkan cache. Potongan konservatif (4% atas, 6% bawah); gambar
+   * kecil (< 800px) tidak dipotong sama sekali.
+   */
+  fun cropSystemChrome(source: Bitmap): Bitmap {
+    if (source.height < 800) return source
+    val top = (source.height * 0.04f).roundToInt().coerceIn(0, source.height / 4)
+    val bottomCut = (source.height * 0.06f).roundToInt().coerceIn(0, source.height / 4)
+    val height = source.height - top - bottomCut
+    if (height <= 0) return source
+    return Bitmap.createBitmap(source, 0, top, source.width, height)
+  }
+
+  /**
+   * Encode optimal untuk dikirim ke Vision: WebP lossy (API 30+) yang
+   * ~25-30% lebih kecil dari JPEG pada kualitas setara, fallback JPEG
+   * di API lama. Mengembalikan pasangan (base64, mimeType).
+   */
+  fun encodeOptimizedBase64(
+    source: Bitmap,
+    quality: Int = 80,
+    maxDimension: Int = 1280,
+  ): Pair<String, String> {
+    val resized = downscaleIfNeeded(source, maxDimension)
+    val out = ByteArrayOutputStream()
+    val (format, mime) =
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        Bitmap.CompressFormat.WEBP_LOSSY to "image/webp"
+      } else {
+        Bitmap.CompressFormat.JPEG to "image/jpeg"
+      }
+    resized.compress(format, quality, out)
+    if (resized !== source) {
+      resized.recycle()
+    }
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP) to mime
+  }
+
+  /**
    * Samples border pixels around a bounding box to estimate whether the underlying background
    * is dark or light so in-place translation pills pick a high-contrast scrim automatically.
    */
