@@ -590,6 +590,7 @@ class OpenAiCompatibleClient {
           )
         }
         .filterNotNull()
+        .toList()
     if (blocks.isEmpty()) return null
     val finalSummary =
       summary.ifBlank { blocks.joinToString("\n") { it.translatedText }.take(280) }
